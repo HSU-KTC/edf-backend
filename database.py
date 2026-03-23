@@ -1,4 +1,5 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Text, Boolean, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
@@ -55,7 +56,35 @@ class EDFFile(Base):
     start_time = Column(String(50))
     duration = Column(String(100))
     num_signals = Column(Integer)
-    signal_labels = Column(Text)  # JSON 형식으로 저장
+    signal_labels = Column(LONGTEXT)  # JSON 형식으로 저장
+
+
+class Annotation(Base):
+    """어노테이션(XML) 파일 정보를 저장하는 모델"""
+    __tablename__ = "annotations"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    filename = Column(String(255), nullable=False, index=True)
+    original_filename = Column(String(255), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    upload_date = Column(DateTime, default=datetime.utcnow, index=True)
+
+    # MinIO 저장 경로
+    minio_object_name = Column(String(500), nullable=False, unique=True)
+
+    # 사용자 연결
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    owner = relationship("User")
+
+    # 연결된 EDF 파일(선택적)
+    edf_file_id = Column(Integer, ForeignKey("edf_files.id"), nullable=True, index=True)
+    edf_file = relationship("EDFFile")
+
+    # XML 내용 원문 저장(선택적)
+    content = Column(LONGTEXT)
+
+    # XML에서 추출한 구조화 데이터(JSON 문자열)
+    parsed_data = Column(LONGTEXT)
 
 
 def get_db():

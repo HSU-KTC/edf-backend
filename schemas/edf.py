@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 from typing import Optional, List
 
@@ -17,8 +17,8 @@ class EDFFileResponse(BaseModel):
     num_signals: Optional[int] = None
     signal_labels: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    # Pydantic v2: allow parsing from ORM/attributes
+    model_config = ConfigDict(from_attributes=True)
 
 
 class EDFFileListResponse(BaseModel):
@@ -32,3 +32,39 @@ class UploadResponse(BaseModel):
     message: str
     file_id: int
     filename: str
+    annotation_id: int
+    annotation_filename: str
+
+
+class AnnotationUploadResponse(BaseModel):
+    """어노테이션 업로드 응답 스키마"""
+    message: str
+    annotation_id: int
+    filename: str
+
+
+class AnnotationResponse(BaseModel):
+    id: int
+    filename: str
+    original_filename: str
+    file_size: int
+    upload_date: datetime
+    user_id: int
+    edf_file_id: Optional[int] = None
+    content: Optional[str] = None
+    parsed_data: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AnnotationListItemResponse(BaseModel):
+    annotation_id: int
+    filename: str
+    original_filename: str
+    edf_file_id: Optional[int] = None
+    upload_date: datetime
+
+
+class AnnotationListResponse(BaseModel):
+    total: int
+    annotations: List[AnnotationListItemResponse]

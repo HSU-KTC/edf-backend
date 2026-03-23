@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, ConfigDict
 from datetime import datetime
 from typing import Optional, List
 
@@ -41,8 +41,8 @@ class UserResponse(BaseModel):
     is_active: bool
     is_admin: bool = False
 
-    class Config:
-        from_attributes = True
+    # Pydantic v2: allow parsing from ORM/attributes
+    model_config = ConfigDict(from_attributes=True)
 
 
 class UserListResponse(BaseModel):
