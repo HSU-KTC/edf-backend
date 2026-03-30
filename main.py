@@ -1,9 +1,11 @@
 from fastapi import FastAPI, File, UploadFile, Depends, HTTPException, Response, Form
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 import uuid
 import logging
 from datetime import datetime
+import io
 
 from database import get_db, init_db, EDFFile, User, Annotation
 from schemas import (
@@ -37,7 +39,7 @@ app = FastAPI(
 # CORS 설정 (필요시 origins 수정)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 프로덕션에서는 구체적인 도메인으로 제한
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -530,6 +532,56 @@ def download_file(
 
     return Response(
         content=file_content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename={file.original_filename}"
+        }
+    )
+
+
+@app.get("/download-local/{file_id}")
+def download_file_local(
+    file_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    EDF 파일을 로컬로 다운로드합니다. (스트리밍 방식, 본인 파일만)
+    인증 필요: JWT 토큰 필수
+
+    - **file_id**: 다운로드할 파일의 ID
+    """
+    file = db.query(EDFFile).filter(
+        EDFFile.id == file_id,
+        EDFFile.user_id == current_user.id
+    ).first()
+
+    if not file:
+        raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
+
+    try:
+        minio_client = get_minio_client()
+        response = minio_client.client.get_object(minio_client.bucket_name, file.minio_object_name)
+    except Exception as e:
+        logger.error(f"MinIO 스트리밍 오픈 실패: {e}")
+        raise HTTPException(status_code=500, detail=f"파일 다운로드 중 오류가 발생했습니다: {str(e)}")
+
+    def stream_chunks():
+        try:
+            # 32KB 단위 청크 스트리밍
+            for chunk in response.stream(32 * 1024):
+                if chunk:
+                    yield chunk
+            logger.info(f"MinIO 스트리밍 다운로드 완료 (로컬): {file.minio_object_name}")
+        except Exception as e:
+            logger.error(f"MinIO 스트리밍 중 오류: {e}")
+            raise
+        finally:
+            response.close()
+            response.release_conn()
+
+    return StreamingResponse(
+        stream_chunks(),
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": f"attachment; filename={file.original_filename}"
