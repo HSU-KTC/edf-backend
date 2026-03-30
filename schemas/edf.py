@@ -36,6 +36,13 @@ class UploadResponse(BaseModel):
     annotation_filename: str
 
 
+class EDFUploadResponse(BaseModel):
+    """EDF 단독 업로드 응답 스키마"""
+    message: str
+    file_id: int
+    filename: str
+
+
 class AnnotationUploadResponse(BaseModel):
     """어노테이션 업로드 응답 스키마"""
     message: str

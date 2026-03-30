@@ -103,7 +103,23 @@ MINIO_SECURE=False
 
 ## API 엔드포인트
 
-### 1. 파일 업로드 (EDF + XML 동시)
+### 1. EDF 단독 업로드
+```
+POST /upload-edf
+Content-Type: multipart/form-data
+
+파라미터:
+- file: EDF 파일
+
+응답:
+{
+  "message": "EDF 파일이 성공적으로 업로드되었습니다.",
+  "file_id": 1,
+  "filename": "example.edf"
+}
+```
+
+### 2. 파일 업로드 (EDF + XML 동시)
 ```
 POST /upload
 Content-Type: multipart/form-data
@@ -122,7 +138,7 @@ Content-Type: multipart/form-data
 }
 ```
 
-### 2. 어노테이션 단독 업로드 (XML)
+### 3. 어노테이션 단독 업로드 (XML)
 ```
 POST /upload-annotation
 Content-Type: multipart/form-data

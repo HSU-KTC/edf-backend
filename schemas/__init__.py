@@ -3,6 +3,7 @@ from .edf import (
 	EDFFileResponse,
 	EDFFileListResponse,
 	UploadResponse,
+	EDFUploadResponse,
 	AnnotationUploadResponse,
 	AnnotationResponse,
 	AnnotationListItemResponse,

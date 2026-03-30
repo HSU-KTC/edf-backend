@@ -12,6 +12,7 @@ from schemas import (
     EDFFileResponse,
     EDFFileListResponse,
     UploadResponse,
+    EDFUploadResponse,
     AnnotationUploadResponse,
     AnnotationResponse,
     AnnotationListResponse,
@@ -77,6 +78,84 @@ def root():
         "version": "2.0.0",
         "docs": "/docs"
     }
+
+
+@app.post("/upload-edf", response_model=EDFUploadResponse)
+async def upload_only_edf_file(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    EDF 파일만 업로드합니다.
+    (MinIO에 저장, MariaDB에 메타데이터 저장)
+
+    - **file**: 업로드할 EDF 파일
+    """
+    if not file.filename or not file.filename.lower().endswith('.edf'):
+        raise HTTPException(status_code=400, detail="EDF 파일만 업로드 가능합니다.")
+
+    file_content = await file.read()
+
+    if not validate_edf_file(file_content):
+        raise HTTPException(status_code=400, detail="유효하지 않은 EDF 파일입니다.")
+
+    metadata = extract_edf_metadata(file_content)
+
+    upload_uuid = str(uuid.uuid4())
+    unique_filename = f"{upload_uuid}_{file.filename}"
+
+    upload_date = datetime.utcnow()
+    base_folder = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{upload_uuid}"
+    minio_object_name = f"{base_folder}/{unique_filename}"
+
+    try:
+        minio_client = get_minio_client()
+        minio_client.upload_file(
+            object_name=minio_object_name,
+            file_data=file_content,
+            content_type="application/octet-stream"
+        )
+        logger.info(f"MinIO에 EDF 업로드 완료: {base_folder}")
+    except Exception as e:
+        logger.error(f"MinIO 업로드 실패: {e}")
+        raise HTTPException(status_code=500, detail=f"파일 저장 중 오류가 발생했습니다: {str(e)}")
+
+    try:
+        db_file = EDFFile(
+            filename=unique_filename,
+            original_filename=file.filename,
+            file_size=len(file_content),
+            minio_object_name=minio_object_name,
+            upload_date=upload_date,
+            user_id=current_user.id,
+            patient_id=metadata.get("patient_id"),
+            recording_date=metadata.get("recording_date"),
+            start_time=metadata.get("start_time"),
+            duration=metadata.get("duration"),
+            num_signals=metadata.get("num_signals"),
+            signal_labels=metadata.get("signal_labels")
+        )
+
+        db.add(db_file)
+        db.commit()
+        db.refresh(db_file)
+        logger.info(f"MariaDB에 EDF 메타데이터 저장 완료: ID={db_file.id}, User={current_user.id}")
+
+    except Exception as e:
+        logger.error(f"데이터베이스 저장 실패: {e}")
+        try:
+            minio_client.delete_file(minio_object_name)
+            logger.info("롤백: MinIO에서 EDF 파일 삭제 완료")
+        except Exception as delete_error:
+            logger.error(f"롤백 실패: {delete_error}")
+        raise HTTPException(status_code=500, detail=f"데이터베이스 저장 중 오류가 발생했습니다: {str(e)}")
+
+    return EDFUploadResponse(
+        message="EDF 파일이 성공적으로 업로드되었습니다.",
+        file_id=db_file.id,
+        filename=file.filename
+    )
 
 
 @app.post("/upload", response_model=UploadResponse)
@@ -236,6 +315,8 @@ async def upload_annotation_file(
 
     annotation_fields = parsed_annotation_data.get("annotation_fields", {})
 
+    linked_edf = None
+
     # 연결할 EDF 소유권 검증
     if edf_file_id is not None:
         linked_edf = db.query(EDFFile).filter(
@@ -244,6 +325,16 @@ async def upload_annotation_file(
         ).first()
         if not linked_edf:
             raise HTTPException(status_code=404, detail="연결할 EDF 파일을 찾을 수 없습니다.")
+    else:
+        # 파일명이 *.edf.xml 형태면 동일 사용자의 EDF를 자동으로 연결합니다.
+        if file.filename and file.filename.lower().endswith('.edf.xml'):
+            inferred_edf_filename = file.filename[:-4]
+            linked_edf = db.query(EDFFile).filter(
+                EDFFile.user_id == current_user.id,
+                EDFFile.original_filename == inferred_edf_filename
+            ).order_by(EDFFile.upload_date.desc(), EDFFile.id.desc()).first()
+            if linked_edf:
+                edf_file_id = linked_edf.id
 
     # 고유한 파일명 생성
     file_uuid = str(uuid.uuid4())
@@ -251,7 +342,11 @@ async def upload_annotation_file(
 
     # MinIO에 업로드할 객체 이름
     upload_date = datetime.utcnow()
-    minio_object_name = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{unique_filename}"
+    if linked_edf is not None:
+        edf_folder = linked_edf.minio_object_name.rsplit('/', 1)[0]
+        minio_object_name = f"{edf_folder}/{unique_filename}"
+    else:
+        minio_object_name = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{unique_filename}"
 
     # MinIO에 파일 업로드
     try:
