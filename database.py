@@ -86,6 +86,63 @@ class Annotation(Base):
     # XML에서 추출한 구조화 데이터(JSON 문자열)
     parsed_data = Column(LONGTEXT)
 
+    # 기본 정보
+    surname = Column(String(255))
+    first_name = Column(String(255))
+    date_of_birth = Column(String(50))
+    pat_number = Column(String(255))
+    nhs_no = Column(String(255))
+    comment = Column(LONGTEXT)
+    height = Column(String(50))
+    weight = Column(String(50))
+    sex = Column(String(50))
+    bmi = Column(String(50))
+    begin_time = Column(String(100))
+    end_time = Column(String(100))
+    meas_time_tib = Column(String(100))
+    light_off = Column(String(100))
+    evaluation_period_spt = Column(String(100))
+    evaluation_time_tst = Column(String(100))
+    artifact = Column(String(100))
+
+    # Findings / Report
+    findings_text = Column(LONGTEXT)
+    findings_ahi = Column(String(50))
+    findings_min_spo2 = Column(String(50))
+    findings_sleep_efficiency = Column(String(50))
+    scorer_name = Column(String(255))
+
+    # Respiratory / Pulseoximetry
+    ahi_per_hour = Column(String(50))
+    rdi_per_hour = Column(String(50))
+    apnea_index_per_hour = Column(String(50))
+    hypopnea_index_per_hour = Column(String(50))
+    ahi_in_rem_per_hour = Column(String(50))
+    odi_per_hour = Column(String(50))
+    odi_rem_per_hour = Column(String(50))
+    desaturations_count = Column(String(50))
+    desaturations_rem_count = Column(String(50))
+    desaturations_lt90_count = Column(String(50))
+    lowest_desaturation = Column(String(50))
+    mean_saturation = Column(String(50))
+    min_saturation = Column(String(50))
+    time_below_90_pct = Column(String(50))
+
+    # Snoring / Pulse / ECG / Leg movement
+    snoring_index_si_per_hour = Column(String(50))
+    total_snoring_time_min = Column(String(50))
+    min_pulse = Column(String(50))
+    max_pulse = Column(String(50))
+    mean_pulse = Column(String(50))
+    pulse_variance_index_per_hour = Column(String(50))
+    max_hf = Column(String(50))
+    mean_hf = Column(String(50))
+    min_hf = Column(String(50))
+    lim_count = Column(String(50))
+    limi_per_hour = Column(String(50))
+    plm_count = Column(String(50))
+    plmi_per_hour = Column(String(50))
+
 
 def get_db():
     """데이터베이스 세션 의존성"""

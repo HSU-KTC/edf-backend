@@ -112,6 +112,8 @@ async def upload_edf_file(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    annotation_fields = parsed_annotation_data.get("annotation_fields", {})
+
     # 메타데이터 추출
     metadata = extract_edf_metadata(edf_content)
 
@@ -173,7 +175,8 @@ async def upload_edf_file(
             user_id=current_user.id,
             edf_file_id=db_file.id,
             content=annotation_content.decode("utf-8", errors="replace"),
-            parsed_data=metadata_to_json(parsed_annotation_data)
+            parsed_data=metadata_to_json(parsed_annotation_data),
+            **annotation_fields
         )
         db.add(db_annotation)
 
@@ -229,6 +232,8 @@ async def upload_annotation_file(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    annotation_fields = parsed_annotation_data.get("annotation_fields", {})
+
     # 연결할 EDF 소유권 검증
     if edf_file_id is not None:
         linked_edf = db.query(EDFFile).filter(
@@ -270,7 +275,8 @@ async def upload_annotation_file(
             user_id=current_user.id,
             edf_file_id=edf_file_id,
             content=file_content.decode("utf-8", errors="replace"),
-            parsed_data=metadata_to_json(parsed_annotation_data)
+            parsed_data=metadata_to_json(parsed_annotation_data),
+            **annotation_fields
         )
 
         db.add(db_annotation)
@@ -311,13 +317,9 @@ def get_annotation_list(
     """
     total = db.query(Annotation).filter(Annotation.user_id == current_user.id).count()
 
-    annotations = db.query(
-        Annotation.id,
-        Annotation.filename,
-        Annotation.original_filename,
-        Annotation.edf_file_id,
-        Annotation.upload_date,
-    ).filter(Annotation.user_id == current_user.id).offset(skip).limit(limit).all()
+    annotations = db.query(Annotation).filter(
+        Annotation.user_id == current_user.id
+    ).offset(skip).limit(limit).all()
 
     items = [
         AnnotationListItemResponse(
@@ -326,6 +328,56 @@ def get_annotation_list(
             original_filename=a.original_filename,
             edf_file_id=a.edf_file_id,
             upload_date=a.upload_date,
+            parsed_data=a.parsed_data,
+            surname=a.surname,
+            first_name=a.first_name,
+            date_of_birth=a.date_of_birth,
+            pat_number=a.pat_number,
+            nhs_no=a.nhs_no,
+            comment=a.comment,
+            height=a.height,
+            weight=a.weight,
+            sex=a.sex,
+            bmi=a.bmi,
+            begin_time=a.begin_time,
+            end_time=a.end_time,
+            meas_time_tib=a.meas_time_tib,
+            light_off=a.light_off,
+            evaluation_period_spt=a.evaluation_period_spt,
+            evaluation_time_tst=a.evaluation_time_tst,
+            artifact=a.artifact,
+            findings_text=a.findings_text,
+            findings_ahi=a.findings_ahi,
+            findings_min_spo2=a.findings_min_spo2,
+            findings_sleep_efficiency=a.findings_sleep_efficiency,
+            scorer_name=a.scorer_name,
+            ahi_per_hour=a.ahi_per_hour,
+            rdi_per_hour=a.rdi_per_hour,
+            apnea_index_per_hour=a.apnea_index_per_hour,
+            hypopnea_index_per_hour=a.hypopnea_index_per_hour,
+            ahi_in_rem_per_hour=a.ahi_in_rem_per_hour,
+            odi_per_hour=a.odi_per_hour,
+            odi_rem_per_hour=a.odi_rem_per_hour,
+            desaturations_count=a.desaturations_count,
+            desaturations_rem_count=a.desaturations_rem_count,
+            desaturations_lt90_count=a.desaturations_lt90_count,
+            lowest_desaturation=a.lowest_desaturation,
+            mean_saturation=a.mean_saturation,
+            min_saturation=a.min_saturation,
+            time_below_90_pct=a.time_below_90_pct,
+            snoring_index_si_per_hour=a.snoring_index_si_per_hour,
+            total_snoring_time_min=a.total_snoring_time_min,
+            min_pulse=a.min_pulse,
+            max_pulse=a.max_pulse,
+            mean_pulse=a.mean_pulse,
+            pulse_variance_index_per_hour=a.pulse_variance_index_per_hour,
+            max_hf=a.max_hf,
+            mean_hf=a.mean_hf,
+            min_hf=a.min_hf,
+            lim_count=a.lim_count,
+            limi_per_hour=a.limi_per_hour,
+            plm_count=a.plm_count,
+            plmi_per_hour=a.plmi_per_hour,
         )
         for a in annotations
     ]
