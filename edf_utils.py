@@ -5,6 +5,46 @@ from typing import Dict, Any
 import io
 
 
+def _basic_edf_header_check(file_content: bytes) -> bool:
+    """
+    pyedflib 파싱이 실패했을 때 사용하는 최소 EDF 헤더 검증.
+    완전한 표준 검증은 아니지만, 명백한 비-EDF 파일을 걸러냅니다.
+    """
+    if not file_content or len(file_content) < 256:
+        return False
+
+    header = file_content[:256]
+
+    # EDF 버전 필드는 보통 '0       ' (8 bytes)
+    version = header[0:8].decode("ascii", errors="ignore").strip()
+    if version not in {"0", "0.0"}:
+        return False
+
+    # 헤더 길이(184:192), 레코드 길이(236:244), 신호 개수(252:256) 확인
+    header_bytes_raw = header[184:192].decode("ascii", errors="ignore").strip()
+    record_duration_raw = header[236:244].decode("ascii", errors="ignore").strip()
+    n_signals_raw = header[252:256].decode("ascii", errors="ignore").strip()
+
+    try:
+        header_bytes = int(header_bytes_raw)
+        record_duration = float(record_duration_raw)
+        n_signals = int(n_signals_raw)
+    except ValueError:
+        return False
+
+    if n_signals <= 0 or header_bytes < 256:
+        return False
+    if record_duration <= 0:
+        return False
+
+    # EDF 헤더 구조상 최소 길이 확인: 256 + (ns * 256)
+    min_expected_header = 256 + (n_signals * 256)
+    if header_bytes < min_expected_header:
+        return False
+
+    return len(file_content) >= header_bytes
+
+
 def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
     """
     EDF 파일에서 메타데이터를 추출합니다.
@@ -88,4 +128,5 @@ def validate_edf_file(file_content: bytes) -> bool:
                 os.remove(tmp_path)
 
     except Exception:
-        return False
+        # pyedflib가 엄격 파싱에서 실패하는 일부 EDF 파일을 위해 보조 검증 수행
+        return _basic_edf_header_check(file_content)
