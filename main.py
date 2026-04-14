@@ -7,7 +7,7 @@ import logging
 from datetime import datetime
 import io
 
-from database import get_db, init_db, EDFFile, User, Annotation
+from database import get_db, init_db, ensure_edf_schema_columns, EDFFile, User, Annotation
 from schemas import (
     EDFFileResponse,
     EDFFileListResponse,
@@ -60,6 +60,7 @@ def startup_event():
 
     # 데이터베이스 초기화
     init_db()
+    ensure_edf_schema_columns()
     logger.info("데이터베이스를 초기화했습니다.")
 
     # MinIO 클라이언트 초기화 (버킷 생성)
@@ -101,6 +102,8 @@ async def upload_only_edf_file(
         raise HTTPException(status_code=400, detail="유효하지 않은 EDF 파일입니다.")
 
     metadata = extract_edf_metadata(file_content)
+    if metadata.get("parse_warning"):
+        logger.warning("EDF 메타데이터 파싱 경고 (업로드 계속): %s", metadata["parse_warning"])
 
     upload_uuid = str(uuid.uuid4())
     unique_filename = f"{upload_uuid}_{file.filename}"
@@ -131,6 +134,7 @@ async def upload_only_edf_file(
             user_id=current_user.id,
             patient_id=metadata.get("patient_id"),
             recording_date=metadata.get("recording_date"),
+            recording_start_at=metadata.get("recording_start_at"),
             start_time=metadata.get("start_time"),
             duration=metadata.get("duration"),
             num_signals=metadata.get("num_signals"),
@@ -197,6 +201,8 @@ async def upload_edf_file(
 
     # 메타데이터 추출
     metadata = extract_edf_metadata(edf_content)
+    if metadata.get("parse_warning"):
+        logger.warning("EDF 메타데이터 파싱 경고 (업로드 계속): %s", metadata["parse_warning"])
 
     # 고유한 파일명 생성
     upload_uuid = str(uuid.uuid4())
@@ -238,6 +244,7 @@ async def upload_edf_file(
             user_id=current_user.id,
             patient_id=metadata.get("patient_id"),
             recording_date=metadata.get("recording_date"),
+            recording_start_at=metadata.get("recording_start_at"),
             start_time=metadata.get("start_time"),
             duration=metadata.get("duration"),
             num_signals=metadata.get("num_signals"),
@@ -535,6 +542,7 @@ def get_file_list(
         EDFFile.upload_date,
         EDFFile.patient_id,
         EDFFile.recording_date,
+        EDFFile.recording_start_at,
         EDFFile.start_time,
         EDFFile.duration,
         EDFFile.num_signals,
@@ -550,6 +558,7 @@ def get_file_list(
             upload_date=f.upload_date,
             patient_id=f.patient_id,
             recording_date=f.recording_date,
+            recording_start_at=f.recording_start_at,
             start_time=f.start_time,
             duration=f.duration,
             num_signals=f.num_signals,
@@ -589,6 +598,7 @@ def get_file_metadata(
         upload_date=file.upload_date,
         patient_id=file.patient_id,
         recording_date=file.recording_date,
+        recording_start_at=file.recording_start_at,
         start_time=file.start_time,
         duration=file.duration,
         num_signals=file.num_signals,

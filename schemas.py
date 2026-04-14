@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, List
 
 
@@ -11,7 +11,8 @@ class EDFFileResponse(BaseModel):
     file_size: int
     upload_date: datetime
     patient_id: Optional[str] = None
-    recording_date: Optional[str] = None
+    recording_date: Optional[date] = None
+    recording_start_at: Optional[datetime] = None
     start_time: Optional[str] = None
     duration: Optional[str] = None
     num_signals: Optional[int] = None

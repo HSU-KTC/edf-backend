@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Date, Boolean, ForeignKey, text
 from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
@@ -52,7 +52,8 @@ class EDFFile(Base):
 
     # EDF 메타데이터
     patient_id = Column(String(255))
-    recording_date = Column(String(50))
+    recording_date = Column(Date, nullable=True, index=True)
+    recording_start_at = Column(DateTime, nullable=True)
     start_time = Column(String(50))
     duration = Column(String(100))
     num_signals = Column(Integer)
@@ -186,3 +187,9 @@ def get_db():
 def init_db():
     """데이터베이스 초기화"""
     Base.metadata.create_all(bind=engine)
+
+
+def ensure_edf_schema_columns():
+    """런타임에 필요한 EDF 컬럼을 보정합니다."""
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE edf_files ADD COLUMN IF NOT EXISTS recording_start_at DATETIME NULL"))

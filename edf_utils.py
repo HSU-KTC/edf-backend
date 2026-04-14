@@ -1,8 +1,10 @@
 import pyedflib
 import json
-from datetime import datetime
+import logging
 from typing import Dict, Any
-import io
+
+
+logger = logging.getLogger(__name__)
 
 
 def _basic_edf_header_check(file_content: bytes) -> bool:
@@ -56,9 +58,6 @@ def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
         메타데이터 딕셔너리
     """
     try:
-        # 바이트 데이터를 임시 파일처럼 다루기 위해 BytesIO 사용
-        file_obj = io.BytesIO(file_content)
-
         # pyedflib는 파일 경로가 필요하므로, 임시 파일로 저장
         import tempfile
         import os
@@ -71,14 +70,18 @@ def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
             # EDF 파일 열기
             f = pyedflib.EdfReader(tmp_path)
 
+            start_dt = f.getStartdatetime()
+
             # 메타데이터 추출
             metadata = {
                 "patient_id": f.getPatientName(),
-                "recording_date": f.getStartdatetime().strftime("%Y-%m-%d") if f.getStartdatetime() else None,
-                "start_time": f.getStartdatetime().strftime("%H:%M:%S") if f.getStartdatetime() else None,
+                "recording_date": start_dt.date() if start_dt else None,
+                "recording_start_at": start_dt,
+                "start_time": start_dt.strftime("%H:%M:%S") if start_dt else None,
                 "duration": str(f.getFileDuration()) + " seconds",
                 "num_signals": f.signals_in_file,
-                "signal_labels": json.dumps(f.getSignalLabels())
+                "signal_labels": json.dumps(f.getSignalLabels()),
+                "parse_warning": None,
             }
 
             f.close()
@@ -90,14 +93,19 @@ def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
                 os.remove(tmp_path)
 
     except Exception as e:
+        warning_message = f"EDF start datetime 파싱 실패: {e}"
+        logger.warning(warning_message)
+
         # 메타데이터 추출 실패 시 기본값 반환
         return {
             "patient_id": "Unknown",
             "recording_date": None,
+            "recording_start_at": None,
             "start_time": None,
             "duration": "Unknown",
             "num_signals": 0,
-            "signal_labels": json.dumps([])
+            "signal_labels": json.dumps([]),
+            "parse_warning": warning_message,
         }
 
 
