@@ -135,6 +135,7 @@ def validate_edf_file(file_content: bytes) -> bool:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
-    except Exception:
-        # pyedflib가 엄격 파싱에서 실패하는 일부 EDF 파일을 위해 보조 검증 수행
-        return _basic_edf_header_check(file_content)
+    except Exception as e:
+        # pyedflib 파싱 실패 = 유효하지 않은 EDF 파일
+        logger.debug(f"EDF 파일 검증 실패: {e}")
+        return False
