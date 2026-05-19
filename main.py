@@ -4,7 +4,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 import uuid
 import logging
-from datetime import datetime
+import hashlib
+from datetime import datetime, timedelta
 import io
 
 from database import get_db, init_db, ensure_edf_schema_columns, EDFFile, User, Annotation
@@ -22,6 +23,17 @@ from edf_utils import extract_edf_metadata, validate_edf_file
 from xml_utils import extract_xml_metadata, metadata_to_json
 from minio_client import get_minio_client
 from config import settings
+
+def _compute_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _find_existing_edf(db: Session, user_id: int, file_hash: str):
+    return db.query(EDFFile).filter(
+        EDFFile.user_id == user_id,
+        EDFFile.file_hash == file_hash
+    ).first()
+
 from routers.auth import router as auth_router
 from routers.admin import router as admin_router
 from utils.security import get_current_user
@@ -97,20 +109,30 @@ async def upload_only_edf_file(
         raise HTTPException(status_code=400, detail="EDF 파일만 업로드 가능합니다.")
 
     file_content = await file.read()
+    file_hash = _compute_sha256(file_content)
 
-    if not validate_edf_file(file_content):
-        raise HTTPException(status_code=400, detail="유효하지 않은 EDF 파일입니다.")
+    validation_result = validate_edf_file(file_content)
+    if not validation_result["valid"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"유효하지 않은 EDF 파일입니다: {validation_result['message']} ({validation_result['error_type']}"
+        )
 
     metadata = extract_edf_metadata(file_content)
     if metadata.get("parse_warning"):
         logger.warning("EDF 메타데이터 파싱 경고 (업로드 계속): %s", metadata["parse_warning"])
 
-    upload_uuid = str(uuid.uuid4())
-    unique_filename = f"{upload_uuid}_{file.filename}"
-
+    existing_edf = _find_existing_edf(db, current_user.id, file_hash)
     upload_date = datetime.utcnow()
-    base_folder = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{upload_uuid}"
-    minio_object_name = f"{base_folder}/{unique_filename}"
+
+    if existing_edf:
+        minio_object_name = existing_edf.minio_object_name
+        db_file = existing_edf
+    else:
+        upload_uuid = str(uuid.uuid4())
+        unique_filename = f"{upload_uuid}_{file.filename}"
+        base_folder = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{upload_uuid}"
+        minio_object_name = f"{base_folder}/{unique_filename}"
 
     try:
         minio_client = get_minio_client()
@@ -119,37 +141,56 @@ async def upload_only_edf_file(
             file_data=file_content,
             content_type="application/octet-stream"
         )
-        logger.info(f"MinIO에 EDF 업로드 완료: {base_folder}")
+        logger.info(f"MinIO에 EDF 업로드 완료: {minio_object_name}")
     except Exception as e:
         logger.error(f"MinIO 업로드 실패: {e}")
         raise HTTPException(status_code=500, detail=f"파일 저장 중 오류가 발생했습니다: {str(e)}")
 
     try:
-        db_file = EDFFile(
-            filename=unique_filename,
-            original_filename=file.filename,
-            file_size=len(file_content),
-            minio_object_name=minio_object_name,
-            upload_date=upload_date,
-            user_id=current_user.id,
-            patient_id=metadata.get("patient_id"),
-            recording_date=metadata.get("recording_date"),
-            recording_start_at=metadata.get("recording_start_at"),
-            start_time=metadata.get("start_time"),
-            duration=metadata.get("duration"),
-            num_signals=metadata.get("num_signals"),
-            signal_labels=metadata.get("signal_labels")
-        )
+        if existing_edf:
+            existing_edf.file_size = len(file_content)
+            existing_edf.upload_date = upload_date
+            existing_edf.patient_id = metadata.get("patient_id")
+            existing_edf.recording_date = metadata.get("recording_date")
+            existing_edf.recording_start_at = metadata.get("recording_start_at")
+            existing_edf.start_time = metadata.get("start_time")
+            existing_edf.duration = metadata.get("duration")
+            existing_edf.num_signals = metadata.get("num_signals")
+            existing_edf.signal_labels = metadata.get("signal_labels")
+            existing_edf.file_hash = file_hash
+            db.add(existing_edf)
+            db.commit()
+            db.refresh(existing_edf)
+            db_file = existing_edf
+            logger.info(f"MariaDB에서 기존 EDF 파일 덮어쓰기 완료: ID={db_file.id}, User={current_user.id}")
+        else:
+            db_file = EDFFile(
+                filename=unique_filename,
+                original_filename=file.filename,
+                file_size=len(file_content),
+                minio_object_name=minio_object_name,
+                upload_date=upload_date,
+                user_id=current_user.id,
+                patient_id=metadata.get("patient_id"),
+                recording_date=metadata.get("recording_date"),
+                recording_start_at=metadata.get("recording_start_at"),
+                start_time=metadata.get("start_time"),
+                duration=metadata.get("duration"),
+                num_signals=metadata.get("num_signals"),
+                signal_labels=metadata.get("signal_labels"),
+                file_hash=file_hash
+            )
 
-        db.add(db_file)
-        db.commit()
-        db.refresh(db_file)
-        logger.info(f"MariaDB에 EDF 메타데이터 저장 완료: ID={db_file.id}, User={current_user.id}")
+            db.add(db_file)
+            db.commit()
+            db.refresh(db_file)
+            logger.info(f"MariaDB에 EDF 메타데이터 저장 완료: ID={db_file.id}, User={current_user.id}")
 
     except Exception as e:
         logger.error(f"데이터베이스 저장 실패: {e}")
         try:
-            minio_client.delete_file(minio_object_name)
+            if not existing_edf:
+                minio_client.delete_file(minio_object_name)
             logger.info("롤백: MinIO에서 EDF 파일 삭제 완료")
         except Exception as delete_error:
             logger.error(f"롤백 실패: {delete_error}")
@@ -188,8 +229,12 @@ async def upload_edf_file(
     annotation_content = await annotation_file.read()
 
     # EDF 파일 유효성 검증
-    if not validate_edf_file(edf_content):
-        raise HTTPException(status_code=400, detail="유효하지 않은 EDF 파일입니다.")
+    validation_result = validate_edf_file(edf_content)
+    if not validation_result["valid"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"유효하지 않은 EDF 파일입니다: {validation_result['message']} ({validation_result['error_type']}"
+        )
 
     # XML 유효성 검증 및 메타데이터 추출
     try:
@@ -199,21 +244,48 @@ async def upload_edf_file(
 
     annotation_fields = parsed_annotation_data.get("annotation_fields", {})
 
-    # 메타데이터 추출
+    edf_hash = _compute_sha256(edf_content)
     metadata = extract_edf_metadata(edf_content)
+    edf_start_time = metadata.get("start_time")
+    edf_duration = metadata.get("duration")
+    if edf_start_time and isinstance(edf_duration, str):
+        duration_seconds = None
+        try:
+            duration_seconds = int(float(edf_duration.split()[0]))
+        except Exception:
+            duration_seconds = None
+
+        if duration_seconds is not None:
+            normalized_start_time = edf_start_time.replace('.', ':')
+            try:
+                start_dt = datetime.strptime(normalized_start_time, "%H:%M:%S")
+            except ValueError:
+                start_dt = None
+
+            if start_dt is not None:
+                end_dt = start_dt + timedelta(seconds=duration_seconds)
+                annotation_fields["begin_time"] = edf_start_time
+                annotation_fields["end_time"] = end_dt.strftime("%H:%M:%S")
+
     if metadata.get("parse_warning"):
         logger.warning("EDF 메타데이터 파싱 경고 (업로드 계속): %s", metadata["parse_warning"])
 
-    # 고유한 파일명 생성
-    upload_uuid = str(uuid.uuid4())
-    unique_edf_filename = f"{upload_uuid}_{edf_file.filename}"
-    unique_annotation_filename = f"{upload_uuid}_{annotation_file.filename}"
-
-    # MinIO에 업로드할 객체 이름 (사용자별 + 날짜별 + 업로드별 폴더)
+    existing_edf = _find_existing_edf(db, current_user.id, edf_hash)
     upload_date = datetime.utcnow()
-    base_folder = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{upload_uuid}"
-    edf_object_name = f"{base_folder}/{unique_edf_filename}"
-    annotation_object_name = f"{base_folder}/{unique_annotation_filename}"
+
+    if existing_edf:
+        edf_object_name = existing_edf.minio_object_name
+        base_folder = edf_object_name.rsplit('/', 1)[0]
+        unique_annotation_filename = f"{uuid.uuid4()}_{annotation_file.filename}"
+        annotation_object_name = f"{base_folder}/{unique_annotation_filename}"
+    else:
+        upload_uuid = str(uuid.uuid4())
+        unique_edf_filename = f"{upload_uuid}_{edf_file.filename}"
+        unique_annotation_filename = f"{upload_uuid}_{annotation_file.filename}"
+
+        base_folder = f"{current_user.id}/{upload_date.year}/{upload_date.month:02d}/{upload_date.day:02d}/{upload_uuid}"
+        edf_object_name = f"{base_folder}/{unique_edf_filename}"
+        annotation_object_name = f"{base_folder}/{unique_annotation_filename}"
 
     # MinIO에 파일 업로드
     try:
@@ -235,24 +307,40 @@ async def upload_edf_file(
 
     # MariaDB에 메타데이터 저장
     try:
-        db_file = EDFFile(
-            filename=unique_edf_filename,
-            original_filename=edf_file.filename,
-            file_size=len(edf_content),
-            minio_object_name=edf_object_name,
-            upload_date=upload_date,
-            user_id=current_user.id,
-            patient_id=metadata.get("patient_id"),
-            recording_date=metadata.get("recording_date"),
-            recording_start_at=metadata.get("recording_start_at"),
-            start_time=metadata.get("start_time"),
-            duration=metadata.get("duration"),
-            num_signals=metadata.get("num_signals"),
-            signal_labels=metadata.get("signal_labels")
-        )
-
-        db.add(db_file)
-        db.flush()
+        if existing_edf:
+            existing_edf.file_size = len(edf_content)
+            existing_edf.upload_date = upload_date
+            existing_edf.patient_id = metadata.get("patient_id")
+            existing_edf.recording_date = metadata.get("recording_date")
+            existing_edf.recording_start_at = metadata.get("recording_start_at")
+            existing_edf.start_time = metadata.get("start_time")
+            existing_edf.duration = metadata.get("duration")
+            existing_edf.num_signals = metadata.get("num_signals")
+            existing_edf.signal_labels = metadata.get("signal_labels")
+            existing_edf.file_hash = edf_hash
+            db.add(existing_edf)
+            db.flush()
+            db_file = existing_edf
+            logger.info(f"MariaDB에서 기존 EDF 파일 덮어쓰기 완료: ID={db_file.id}, User={current_user.id}")
+        else:
+            db_file = EDFFile(
+                filename=unique_edf_filename,
+                original_filename=edf_file.filename,
+                file_size=len(edf_content),
+                minio_object_name=edf_object_name,
+                upload_date=upload_date,
+                user_id=current_user.id,
+                patient_id=metadata.get("patient_id"),
+                recording_date=metadata.get("recording_date"),
+                recording_start_at=metadata.get("recording_start_at"),
+                start_time=metadata.get("start_time"),
+                duration=metadata.get("duration"),
+                num_signals=metadata.get("num_signals"),
+                signal_labels=metadata.get("signal_labels"),
+                file_hash=edf_hash
+            )
+            db.add(db_file)
+            db.flush()
 
         db_annotation = Annotation(
             filename=unique_annotation_filename,
@@ -277,7 +365,8 @@ async def upload_edf_file(
         # DB 저장 실패 시 MinIO에서 파일 삭제
         logger.error(f"데이터베이스 저장 실패: {e}")
         try:
-            minio_client.delete_file(edf_object_name)
+            if not existing_edf:
+                minio_client.delete_file(edf_object_name)
             minio_client.delete_file(annotation_object_name)
             logger.info("롤백: MinIO에서 EDF/XML 파일 삭제 완료")
         except Exception as delete_error:

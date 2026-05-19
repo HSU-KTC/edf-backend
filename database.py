@@ -58,6 +58,7 @@ class EDFFile(Base):
     duration = Column(String(100))
     num_signals = Column(Integer)
     signal_labels = Column(LONGTEXT)  # JSON 형식으로 저장
+    file_hash = Column(String(128), index=True)
 
 
 class Annotation(Base):
@@ -193,3 +194,4 @@ def ensure_edf_schema_columns():
     """런타임에 필요한 EDF 컬럼을 보정합니다."""
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE edf_files ADD COLUMN IF NOT EXISTS recording_start_at DATETIME NULL"))
+        conn.execute(text("ALTER TABLE edf_files ADD COLUMN IF NOT EXISTS file_hash VARCHAR(128) NULL"))

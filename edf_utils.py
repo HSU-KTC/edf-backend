@@ -109,7 +109,7 @@ def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
         }
 
 
-def validate_edf_file(file_content: bytes) -> bool:
+def validate_edf_file(file_content: bytes) -> Dict[str, Any]:
     """
     EDF 파일이 유효한지 검증합니다.
 
@@ -117,7 +117,7 @@ def validate_edf_file(file_content: bytes) -> bool:
         file_content: EDF 파일의 바이트 내용
 
     Returns:
-        유효하면 True, 아니면 False
+        Dict[str, Any]: 유효 여부, 오류 유형, 상세 메시지
     """
     try:
         import tempfile
@@ -130,12 +130,40 @@ def validate_edf_file(file_content: bytes) -> bool:
         try:
             f = pyedflib.EdfReader(tmp_path)
             f.close()
-            return True
+            return {"valid": True, "error_type": None, "message": ""}
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
     except Exception as e:
-        # pyedflib 파싱 실패 = 유효하지 않은 EDF 파일
-        logger.debug(f"EDF 파일 검증 실패: {e}")
-        return False
+        error_message = str(e).lower()
+
+        # txt → edf 변경
+        if "not edf" in error_message or "format errors" in error_message:
+            return {
+                "valid": False,
+                "error_type": "INVALID_FORMAT",
+                "message": "올바른 EDF 파일 형식이 아닙니다."
+            }
+
+        # 헤더 손상
+        elif "header" in error_message:
+            return {
+                "valid": False,
+                "error_type": "HEADER_ERROR",
+                "message": "EDF 헤더가 손상되었습니다."
+            }
+
+        # 데이터 손실
+        elif "read" in error_message:
+            return {
+                "valid": False,
+                "error_type": "CORRUPTED_DATA",
+                "message": "EDF 데이터가 손상되었습니다."
+            }
+
+        return {
+            "valid": False,
+            "error_type": "UNKNOWN_ERROR",
+            "message": "유효하지 않은 EDF 파일입니다."
+        }
