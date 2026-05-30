@@ -34,6 +34,39 @@ def _find_existing_edf(db: Session, user_id: int, file_hash: str):
         EDFFile.file_hash == file_hash
     ).first()
 
+
+def _find_existing_annotation(db: Session, user_id: int, original_filename: str, edf_file_id: int | None = None):
+    query = db.query(Annotation).filter(
+        Annotation.user_id == user_id,
+        Annotation.original_filename == original_filename
+    )
+    if edf_file_id is not None:
+        query = query.filter(Annotation.edf_file_id == edf_file_id)
+    return query.order_by(Annotation.upload_date.desc(), Annotation.id.desc()).first()
+
+
+def _populate_annotation_times_from_edf(annotation_fields: dict, edf: EDFFile) -> None:
+    if not edf:
+        return
+
+    if not annotation_fields.get("begin_time") and edf.start_time:
+        annotation_fields["begin_time"] = edf.start_time
+
+    if not annotation_fields.get("end_time") and edf.start_time and edf.duration:
+        duration_seconds = None
+        try:
+            duration_seconds = int(float(edf.duration.split()[0]))
+        except Exception:
+            duration_seconds = None
+        if duration_seconds is not None:
+            normalized_start_time = edf.start_time.replace('.', ':')
+            try:
+                start_dt = datetime.strptime(normalized_start_time, "%H:%M:%S")
+            except ValueError:
+                start_dt = None
+            if start_dt is not None:
+                annotation_fields["end_time"] = (start_dt + timedelta(seconds=duration_seconds)).strftime("%H:%M:%S")
+
 from routers.auth import router as auth_router
 from routers.admin import router as admin_router
 from utils.security import get_current_user
@@ -242,7 +275,11 @@ async def upload_edf_file(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    annotation_fields = parsed_annotation_data.get("annotation_fields", {})
+    annotation_fields = {
+        key: value
+        for key, value in parsed_annotation_data.get("annotation_fields", {}).items()
+        if value is not None and key not in ("begin_time", "end_time")
+    }
 
     edf_hash = _compute_sha256(edf_content)
     metadata = extract_edf_metadata(edf_content)
@@ -273,11 +310,21 @@ async def upload_edf_file(
     existing_edf = _find_existing_edf(db, current_user.id, edf_hash)
     upload_date = datetime.utcnow()
 
+    existing_annotation = None
     if existing_edf:
         edf_object_name = existing_edf.minio_object_name
         base_folder = edf_object_name.rsplit('/', 1)[0]
-        unique_annotation_filename = f"{uuid.uuid4()}_{annotation_file.filename}"
-        annotation_object_name = f"{base_folder}/{unique_annotation_filename}"
+        existing_annotation = _find_existing_annotation(
+            db,
+            current_user.id,
+            annotation_file.filename,
+            existing_edf.id
+        )
+        if existing_annotation:
+            annotation_object_name = existing_annotation.minio_object_name
+        else:
+            unique_annotation_filename = f"{uuid.uuid4()}_{annotation_file.filename}"
+            annotation_object_name = f"{base_folder}/{unique_annotation_filename}"
     else:
         upload_uuid = str(uuid.uuid4())
         unique_edf_filename = f"{upload_uuid}_{edf_file.filename}"
@@ -342,19 +389,40 @@ async def upload_edf_file(
             db.add(db_file)
             db.flush()
 
-        db_annotation = Annotation(
-            filename=unique_annotation_filename,
-            original_filename=annotation_file.filename,
-            file_size=len(annotation_content),
-            minio_object_name=annotation_object_name,
-            upload_date=upload_date,
-            user_id=current_user.id,
-            edf_file_id=db_file.id,
-            content=annotation_content.decode("utf-8", errors="replace"),
-            parsed_data=metadata_to_json(parsed_annotation_data),
-            **annotation_fields
-        )
-        db.add(db_annotation)
+        if existing_annotation:
+            # 기존 begin_time, end_time 보존
+            prev_begin = existing_annotation.begin_time
+            prev_end = existing_annotation.end_time
+            
+            existing_annotation.file_size = len(annotation_content)
+            existing_annotation.upload_date = upload_date
+            existing_annotation.content = annotation_content.decode("utf-8", errors="replace")
+            existing_annotation.parsed_data = metadata_to_json(parsed_annotation_data)
+            existing_annotation.edf_file_id = db_file.id
+            for key, value in annotation_fields.items():
+                if value is not None and hasattr(existing_annotation, key):
+                    setattr(existing_annotation, key, value)
+            
+            # begin_time, end_time은 절대 덮어쓰기 금지
+            existing_annotation.begin_time = prev_begin
+            existing_annotation.end_time = prev_end
+            
+            db.add(existing_annotation)
+            db_annotation = existing_annotation
+        else:
+            db_annotation = Annotation(
+                filename=unique_annotation_filename,
+                original_filename=annotation_file.filename,
+                file_size=len(annotation_content),
+                minio_object_name=annotation_object_name,
+                upload_date=upload_date,
+                user_id=current_user.id,
+                edf_file_id=db_file.id,
+                content=annotation_content.decode("utf-8", errors="replace"),
+                parsed_data=metadata_to_json(parsed_annotation_data),
+                **annotation_fields
+            )
+            db.add(db_annotation)
 
         db.commit()
         db.refresh(db_file)
@@ -409,7 +477,11 @@ async def upload_annotation_file(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    annotation_fields = parsed_annotation_data.get("annotation_fields", {})
+    annotation_fields = {
+        key: value
+        for key, value in parsed_annotation_data.get("annotation_fields", {}).items()
+        if value is not None and key not in ("begin_time", "end_time")
+    }
 
     linked_edf = None
 
@@ -436,9 +508,23 @@ async def upload_annotation_file(
     file_uuid = str(uuid.uuid4())
     unique_filename = f"{file_uuid}_{file.filename}"
 
+    # 기존 어노테이션 파일이 있는지 확인하여 덮어쓰기 처리
+    existing_annotation = _find_existing_annotation(
+        db,
+        current_user.id,
+        file.filename,
+        edf_file_id
+    )
+
+    # EDF가 연결되어 있고 annotation이 새로 생성될 경우 EDF의 begin/end 값을 보존
+    if linked_edf and not existing_annotation:
+        _populate_annotation_times_from_edf(annotation_fields, linked_edf)
+
     # MinIO에 업로드할 객체 이름
     upload_date = datetime.utcnow()
-    if linked_edf is not None:
+    if existing_annotation:
+        minio_object_name = existing_annotation.minio_object_name
+    elif linked_edf is not None:
         edf_folder = linked_edf.minio_object_name.rsplit('/', 1)[0]
         minio_object_name = f"{edf_folder}/{unique_filename}"
     else:
@@ -459,20 +545,41 @@ async def upload_annotation_file(
 
     # MariaDB에 메타데이터 저장
     try:
-        db_annotation = Annotation(
-            filename=unique_filename,
-            original_filename=file.filename,
-            file_size=len(file_content),
-            minio_object_name=minio_object_name,
-            upload_date=upload_date,
-            user_id=current_user.id,
-            edf_file_id=edf_file_id,
-            content=file_content.decode("utf-8", errors="replace"),
-            parsed_data=metadata_to_json(parsed_annotation_data),
-            **annotation_fields
-        )
+        if existing_annotation:
+            # 기존 begin_time, end_time 보존
+            prev_begin = existing_annotation.begin_time
+            prev_end = existing_annotation.end_time
+            
+            existing_annotation.file_size = len(file_content)
+            existing_annotation.upload_date = upload_date
+            existing_annotation.content = file_content.decode("utf-8", errors="replace")
+            existing_annotation.parsed_data = metadata_to_json(parsed_annotation_data)
+            existing_annotation.edf_file_id = edf_file_id
+            for key, value in annotation_fields.items():
+                if value is not None and hasattr(existing_annotation, key):
+                    setattr(existing_annotation, key, value)
+            
+            # begin_time, end_time은 절대 덮어쓰기 금지
+            existing_annotation.begin_time = prev_begin
+            existing_annotation.end_time = prev_end
+            
+            db.add(existing_annotation)
+            db_annotation = existing_annotation
+        else:
+            db_annotation = Annotation(
+                filename=unique_filename,
+                original_filename=file.filename,
+                file_size=len(file_content),
+                minio_object_name=minio_object_name,
+                upload_date=upload_date,
+                user_id=current_user.id,
+                edf_file_id=edf_file_id,
+                content=file_content.decode("utf-8", errors="replace"),
+                parsed_data=metadata_to_json(parsed_annotation_data),
+                **annotation_fields
+            )
+            db.add(db_annotation)
 
-        db.add(db_annotation)
         db.commit()
         db.refresh(db_annotation)
         logger.info(f"MariaDB에 어노테이션 메타데이터 저장 완료: ID={db_annotation.id}, User={current_user.id}")

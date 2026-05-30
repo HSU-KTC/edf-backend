@@ -47,6 +47,53 @@ def _basic_edf_header_check(file_content: bytes) -> bool:
     return len(file_content) >= header_bytes
 
 
+def _parse_edf_header(file_content: bytes) -> Dict[str, Any]:
+    """
+    EDF 헤더 필드(간단 파싱)를 추출합니다. 실패 시 'parse_error' 키를 반환합니다.
+    """
+    out: Dict[str, Any] = {}
+    if not file_content or len(file_content) < 256:
+        out["parse_error"] = "too_short"
+        return out
+
+    header = file_content[:256]
+
+    def s(i: int, j: int) -> str:
+        return header[i:j].decode("ascii", errors="ignore").strip()
+
+    try:
+        out["version_raw"] = s(0, 8)
+        out["patient_id_raw"] = s(8, 88)
+        out["header_bytes_raw"] = s(184, 192)
+        out["record_duration_raw"] = s(236, 244)
+        out["n_signals_raw"] = s(252, 256)
+
+        try:
+            out["header_bytes"] = int(out["header_bytes_raw"]) if out["header_bytes_raw"] else None
+        except Exception:
+            out["header_bytes"] = None
+
+        try:
+            out["record_duration"] = float(out["record_duration_raw"]) if out["record_duration_raw"] else None
+        except Exception:
+            out["record_duration"] = None
+
+        try:
+            out["n_signals"] = int(out["n_signals_raw"]) if out["n_signals_raw"] else None
+        except Exception:
+            out["n_signals"] = None
+
+        if out.get("n_signals") is not None:
+            out["min_expected_header"] = 256 + (out["n_signals"] * 256)
+        else:
+            out["min_expected_header"] = None
+
+    except Exception as e:
+        out["parse_error"] = str(e)
+
+    return out
+
+
 def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
     """
     EDF 파일에서 메타데이터를 추출합니다.
@@ -119,6 +166,35 @@ def validate_edf_file(file_content: bytes) -> Dict[str, Any]:
     Returns:
         Dict[str, Any]: 유효 여부, 오류 유형, 상세 메시지
     """
+    # 헤더를 간단히 파싱해 세부 상태를 파악합니다 (버전/헤더크기/레코드길이/채널수).
+    header_info = {}
+    try:
+        header_info = _parse_edf_header(file_content)
+    except Exception:
+        header_info = {}
+
+    header_parse_error = "parse_error" in header_info
+    version_invalid = False
+    invalid_duration = False
+    header_inconsistent = False
+    if header_info:
+        ver = header_info.get("version_raw")
+        if ver is not None and ver not in ("0", "0.0"):
+            version_invalid = True
+
+        rd = header_info.get("record_duration")
+        if rd is not None and rd <= 0:
+            invalid_duration = True
+
+        hb = header_info.get("header_bytes")
+        ns = header_info.get("n_signals")
+        min_hb = header_info.get("min_expected_header")
+        if hb is not None and ns is not None and min_hb is not None and hb < min_hb:
+            header_inconsistent = True
+
+    # header_suspect는 실제 파싱이 실패했거나 위의 불일치 중 하나가 발견되면 True
+    header_suspect = header_parse_error or version_invalid or invalid_duration or header_inconsistent
+
     try:
         import tempfile
         import os
@@ -138,32 +214,70 @@ def validate_edf_file(file_content: bytes) -> Dict[str, Any]:
     except Exception as e:
         error_message = str(e).lower()
 
-        # txt → edf 변경
-        if "not edf" in error_message or "format errors" in error_message:
+        # 먼저 header_info 기반으로 더 구체적인 오류를 반환 (사용자 파일들의 경우 pyedflib가 포맷 오류를 던지더라도
+        # 헤더 필드 상태를 우선 보고합니다).
+        if version_invalid:
+            return {
+                "valid": False,
+                "error_type": "INVALID_VERSION",
+                "message": f"EDF 버전 필드가 유효하지 않습니다: {header_info.get('version_raw')!s}"
+            }
+
+        if invalid_duration:
+            return {
+                "valid": False,
+                "error_type": "INVALID_DURATION",
+                "message": f"레코드 길이(duration) 필드가 유효하지 않습니다: {header_info.get('record_duration_raw')!s}"
+            }
+
+        if header_inconsistent:
+            return {
+                "valid": False,
+                "error_type": "HEADER_INCONSISTENT",
+                "message": f"헤더 바이트(header_bytes)와 채널 수(n_signals)가 불일치합니다: header_bytes={header_info.get('header_bytes')}, expected>={header_info.get('min_expected_header')}"
+            }
+
+        # header_info 파싱 자체가 실패했거나 의심스러운 경우
+        if header_parse_error:
+            return {
+                "valid": False,
+                "error_type": "HEADER_ERROR",
+                "message": f"EDF 헤더가 손상되었거나 파일이 불완전합니다. 상세: {header_info.get('parse_error')!s}"
+            }
+
+        # 포괄적인 키워드 매핑 (마지막 수단)
+        if any(k in error_message for k in ("not edf", "not an edf", "format error", "format errors", "unsupported format")):
             return {
                 "valid": False,
                 "error_type": "INVALID_FORMAT",
                 "message": "올바른 EDF 파일 형식이 아닙니다."
             }
 
-        # 헤더 손상
-        elif "header" in error_message:
+        if any(k in error_message for k in ("header", "file header", "header bytes", "header corrupted", "header error", "invalid header")):
             return {
                 "valid": False,
                 "error_type": "HEADER_ERROR",
                 "message": "EDF 헤더가 손상되었습니다."
             }
 
-        # 데이터 손실
-        elif "read" in error_message:
+        if any(k in error_message for k in ("read", "end of file", "unexpected end", "eof", "short read", "not enough data", "file too short")):
             return {
                 "valid": False,
                 "error_type": "CORRUPTED_DATA",
                 "message": "EDF 데이터가 손상되었습니다."
             }
 
+        # 헤더 의심 상태이면서 위 매핑에 걸리지 않으면 헤더 오류로 간주
+        if header_suspect:
+            return {
+                "valid": False,
+                "error_type": "HEADER_ERROR",
+                "message": f"EDF 헤더가 손상되었거나 파일이 불완전합니다. 상세: {str(e)}"
+            }
+
+        # 알 수 없는 오류의 경우 원본 예외 메시지를 포함해서 반환
         return {
             "valid": False,
             "error_type": "UNKNOWN_ERROR",
-            "message": "유효하지 않은 EDF 파일입니다."
+            "message": f"유효하지 않은 EDF 파일입니다. 상세: {str(e)}"
         }
