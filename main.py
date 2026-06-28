@@ -814,25 +814,42 @@ def download_file(
 
     - **file_id**: 다운로드할 파일의 ID
     """
+    logger.info("download_file request: user_id=%s file_id=%s", current_user.id, file_id)
     file = db.query(EDFFile).filter(
         EDFFile.id == file_id,
         EDFFile.user_id == current_user.id
     ).first()
 
     if not file:
+        logger.warning("download_file not found: user_id=%s file_id=%s", current_user.id, file_id)
         raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
+
+    logger.info("download_file found: user_id=%s file_id=%s object_name=%s", current_user.id, file_id, file.minio_object_name)
 
     # MinIO에서 파일 다운로드
     try:
         minio_client = get_minio_client()
-        file_content = minio_client.download_file(file.minio_object_name)
-        logger.info(f"MinIO에서 파일 다운로드 완료: {file.minio_object_name}")
+        response = minio_client.client.get_object(minio_client.bucket_name, file.minio_object_name)
+        logger.info(f"MinIO에서 파일 스트리밍 오픈 완료: {file.minio_object_name}")
     except Exception as e:
         logger.error(f"MinIO 다운로드 실패: {e}")
         raise HTTPException(status_code=500, detail=f"파일 다운로드 중 오류가 발생했습니다: {str(e)}")
 
-    return Response(
-        content=file_content,
+    def stream_chunks():
+        try:
+            for chunk in response.stream(32 * 1024):
+                if chunk:
+                    yield chunk
+            logger.info(f"MinIO 스트리밍 다운로드 완료: {file.minio_object_name}")
+        except Exception as e:
+            logger.error(f"MinIO 스트리밍 중 오류: {e}")
+            raise
+        finally:
+            response.close()
+            response.release_conn()
+
+    return StreamingResponse(
+        stream_chunks(),
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": f"attachment; filename={file.original_filename}"
