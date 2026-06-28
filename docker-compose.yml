@@ -35,6 +35,9 @@ services:
     image: mariadb:10.11
     container_name: ktc-mariadb
     restart: unless-stopped
+    command:
+      - --innodb-default-row-format=DYNAMIC
+      - --innodb-file-per-table=1
     ports:
       - "6000:3306"
     environment:
