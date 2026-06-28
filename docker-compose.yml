@@ -35,9 +35,6 @@ services:
     image: mariadb:10.11
     container_name: ktc-mariadb
     restart: unless-stopped
-    command:
-      - --innodb-default-row-format=DYNAMIC
-      - --innodb-file-per-table=1
     ports:
       - "6000:3306"
     environment:
@@ -45,6 +42,7 @@ services:
       MYSQL_DATABASE: ${DB_NAME:-ktc}
     volumes:
       - mariadb_data:/var/lib/mysql
+      - ./mariadb/conf.d:/etc/mysql/conf.d
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
