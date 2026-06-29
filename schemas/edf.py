@@ -22,33 +22,6 @@ class EDFFileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class EDFAnnotationItemResponse(BaseModel):
-    onset: float
-    duration: float
-    annotation: str
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class EDFMetadataResponse(BaseModel):
-    filename: str
-    original_filename: str
-    file_size: int
-    patient_id: Optional[str] = None
-    recording_date: Optional[date] = None
-    recording_start_at: Optional[datetime] = None
-    start_time: Optional[str] = None
-    duration: Optional[str] = None
-    duration_seconds: Optional[float] = None
-    num_signals: Optional[int] = None
-    signal_labels: Optional[List[str]] = None
-    sample_rates: Optional[List[float]] = None
-    annotations: Optional[List[EDFAnnotationItemResponse]] = []
-    parse_warning: Optional[str] = None
-
-    model_config = ConfigDict(from_attributes=True)
-
-
 class EDFFileListResponse(BaseModel):
     """EDF 파일 목록 응답 스키마"""
     total: int

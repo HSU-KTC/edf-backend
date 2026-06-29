@@ -2,7 +2,6 @@ from .auth import UserCreate, UserCreateByAdmin, UserUpdate, UserLogin, UserResp
 from .edf import (
 	EDFFileResponse,
 	EDFFileListResponse,
-	EDFMetadataResponse,
 	UploadResponse,
 	EDFUploadResponse,
 	AnnotationUploadResponse,
