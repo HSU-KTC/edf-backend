@@ -12,6 +12,7 @@ from database import get_db, init_db, ensure_edf_schema_columns, EDFFile, User, 
 from schemas import (
     EDFFileResponse,
     EDFFileListResponse,
+    EDFMetadataResponse,
     UploadResponse,
     EDFUploadResponse,
     AnnotationUploadResponse,
@@ -19,7 +20,7 @@ from schemas import (
     AnnotationListResponse,
     AnnotationListItemResponse,
 )
-from edf_utils import extract_edf_metadata, validate_edf_file
+from edf_utils import extract_edf_metadata, extract_edf_parsed_metadata_from_path, validate_edf_file
 from xml_utils import extract_xml_metadata, metadata_to_json
 from minio_client import get_minio_client
 from config import settings
@@ -849,6 +850,71 @@ def download_file(
             "Content-Disposition": f"attachment; filename={file.original_filename}"
         }
     )
+
+
+@app.get("/download-parsed/{file_id}", response_model=EDFMetadataResponse)
+def get_parsed_edf_metadata(
+    file_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    EDF 파일 헤더 메타데이터 및 어노테이션 정보를 반환합니다.
+    실제 EDF 바이너리는 반환하지 않습니다.
+
+    - **file_id**: 메타데이터를 조회할 EDF 파일 ID
+    """
+    file = db.query(EDFFile).filter(
+        EDFFile.id == file_id,
+        EDFFile.user_id == current_user.id
+    ).first()
+
+    if not file:
+        raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
+
+    try:
+        minio_client = get_minio_client()
+        response = minio_client.client.get_object(minio_client.bucket_name, file.minio_object_name)
+
+        import tempfile
+        import os
+
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.edf') as tmp_file:
+                for chunk in response.stream(32 * 1024):
+                    if chunk:
+                        tmp_file.write(chunk)
+                tmp_path = tmp_file.name
+
+            try:
+                parsed = extract_edf_parsed_metadata_from_path(tmp_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        finally:
+            response.close()
+            response.release_conn()
+
+        return EDFMetadataResponse(
+            filename=file.filename,
+            original_filename=file.original_filename,
+            file_size=file.file_size,
+            patient_id=parsed.get('patient_id'),
+            recording_date=parsed.get('recording_date'),
+            recording_start_at=parsed.get('recording_start_at'),
+            start_time=parsed.get('start_time'),
+            duration=parsed.get('duration'),
+            duration_seconds=parsed.get('duration_seconds'),
+            num_signals=parsed.get('num_signals'),
+            signal_labels=parsed.get('signal_labels'),
+            sample_rates=parsed.get('sample_rates'),
+            annotations=parsed.get('annotations'),
+            parse_warning=parsed.get('parse_warning'),
+        )
+
+    except Exception as e:
+        logger.error(f"MinIO 메타데이터 다운로드 또는 파싱 실패: {e}")
+        raise HTTPException(status_code=500, detail=f"메타데이터 조회 중 오류가 발생했습니다: {str(e)}")
 
 
 @app.get("/download-local/{file_id}")
