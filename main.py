@@ -831,7 +831,7 @@ def download_file(
 
     def stream_chunks():
         try:
-            for chunk in response.stream(32 * 1024):
+            for chunk in response.stream(1024 * 1024):
                 if chunk:
                     yield chunk
             logger.info(f"MinIO 스트리밍 다운로드 완료: {file.minio_object_name}")
@@ -880,8 +880,8 @@ def download_file_local(
 
     def stream_chunks():
         try:
-            # 32KB 단위 청크 스트리밍
-            for chunk in response.stream(32 * 1024):
+            # 1024KB 단위 청크 스트리밍
+            for chunk in response.stream(1024 * 1024):
                 if chunk:
                     yield chunk
             logger.info(f"MinIO 스트리밍 다운로드 완료 (로컬): {file.minio_object_name}")
