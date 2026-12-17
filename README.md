@@ -103,9 +103,9 @@ MINIO_SECURE=False
 
 ## API 엔드포인트
 
-### 1. 파일 업로드
+### 1. EDF 단독 업로드
 ```
-POST /upload
+POST /upload-edf
 Content-Type: multipart/form-data
 
 파라미터:
@@ -113,13 +113,42 @@ Content-Type: multipart/form-data
 
 응답:
 {
-  "message": "파일이 성공적으로 업로드되었습니다.",
+  "message": "EDF 파일이 성공적으로 업로드되었습니다.",
   "file_id": 1,
   "filename": "example.edf"
 }
 ```
 
-### 2. 파일 목록 조회
+### 2. 파일 업로드 (EDF + XML 동시)
+```
+POST /upload
+Content-Type: multipart/form-data
+
+파라미터:
+- edf_file: EDF 파일
+- annotation_file: XML 어노테이션 파일
+
+응답:
+{
+  "message": "EDF/XML 파일이 성공적으로 업로드되었습니다.",
+  "file_id": 1,
+  "filename": "example.edf",
+  "annotation_id": 10,
+  "annotation_filename": "example.xml"
+}
+```
+
+### 3. 어노테이션 단독 업로드 (XML)
+```
+POST /upload-annotation
+Content-Type: multipart/form-data
+
+파라미터:
+- file: XML 어노테이션 파일
+- edf_file_id: (선택) 연결할 EDF 파일 ID
+```
+
+### 3. 파일 목록 조회
 ```
 GET /files?skip=0&limit=100
 
@@ -144,19 +173,19 @@ GET /files?skip=0&limit=100
 }
 ```
 
-### 3. 파일 메타데이터 조회
+### 4. 파일 메타데이터 조회
 ```
 GET /files/{file_id}
 ```
 
-### 4. 파일 다운로드
+### 5. 파일 다운로드
 ```
 GET /download/{file_id}
 
 응답: EDF 파일 (바이너리)
 ```
 
-### 5. 파일 삭제
+### 6. 파일 삭제
 ```
 DELETE /files/{file_id}
 

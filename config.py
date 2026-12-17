@@ -29,7 +29,14 @@ class Settings:
     DEV_MINIO_CONFIG_PATH = Path("./dev/minio/config")
 
     # CORS 설정
-    CORS_ORIGINS = ["*"]
+    # CORS 설정 (credentials=True 사용 시 ["*"] 불가, 명시적 origins 필요)
+    CORS_ORIGINS = [
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+        "https://eeg-visualizer-nu.vercel.app"
+    ]
 
     # JWT 설정
     JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "your-super-secret-key-change-in-production")
