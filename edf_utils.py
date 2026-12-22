@@ -1,10 +1,68 @@
 import pyedflib
 import json
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, List, Tuple
 
 
 logger = logging.getLogger(__name__)
+
+_PHYSICAL_DIMENSION_REPLACEMENTS = {"°": "deg", "º": "deg", "µ": "u", "μ": "u"}
+_PRINTABLE_ASCII = bytes(range(32, 127))
+
+
+def sanitize_edf_header(file_content: bytes) -> Tuple[bytes, List[str]]:
+    """
+    EDF 헤더에 포함된 비ASCII/제어 문자를 ASCII로 치환합니다.
+
+    EDF 규격은 헤더 필드를 ASCII(32~126)로 제한하지만, 일부 장비(Somnologica 등)는
+    물리 단위(예: 도(°))를 CP949 바이트로 기록해 pyedflib가 파일을 거부합니다.
+    헤더 길이는 바뀌지 않으며 데이터 레코드는 그대로 유지됩니다.
+
+    Returns:
+        (치환된 바이트, 변경 내역 목록). 변경이 없으면 원본 객체를 그대로 반환합니다.
+    """
+    if not file_content or len(file_content) < 256:
+        return file_content, []
+
+    try:
+        header_bytes = int(file_content[184:192].decode("ascii", errors="ignore").strip())
+        n_signals = int(file_content[252:256].decode("ascii", errors="ignore").strip())
+    except ValueError:
+        return file_content, []
+
+    if header_bytes < 256 or header_bytes > len(file_content):
+        return file_content, []
+
+    header = bytearray(file_content[:header_bytes])
+    if not header.translate(None, _PRINTABLE_ASCII):
+        return file_content, []
+
+    changes: List[str] = []
+
+    # 물리 단위 필드(채널당 8바이트)는 CP949로 해석해 의미 있는 ASCII로 치환
+    dim_block_start = 256 + n_signals * 96
+    if 0 < n_signals and 256 + n_signals * 256 <= header_bytes:
+        for i in range(n_signals):
+            start = dim_block_start + i * 8
+            raw = bytes(header[start:start + 8])
+            if not raw.translate(None, _PRINTABLE_ASCII):
+                continue
+            text = raw.decode("cp949", errors="replace")
+            for src, dst in _PHYSICAL_DIMENSION_REPLACEMENTS.items():
+                text = text.replace(src, dst)
+            text = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in text)
+            fixed = text.strip().ljust(8)[:8].encode("ascii")
+            header[start:start + 8] = fixed
+            changes.append(f"signal[{i}] physical_dimension {raw!r} -> {fixed!r}")
+
+    # 그 외 필드의 남은 문제 문자는 제자리에서 치환
+    for idx, value in enumerate(header):
+        if 32 <= value <= 126:
+            continue
+        header[idx] = 0x20 if value < 32 else 0x3F
+        changes.append(f"header[{idx}] 0x{value:02x} -> {chr(header[idx])!r}")
+
+    return bytes(header) + memoryview(file_content)[header_bytes:], changes
 
 
 def _basic_edf_header_check(file_content: bytes) -> bool:

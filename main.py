@@ -19,13 +19,23 @@ from schemas import (
     AnnotationListResponse,
     AnnotationListItemResponse,
 )
-from edf_utils import extract_edf_metadata, validate_edf_file
+from edf_utils import extract_edf_metadata, validate_edf_file, sanitize_edf_header
 from xml_utils import extract_xml_metadata, metadata_to_json
 from minio_client import get_minio_client
 from config import settings
 
 def _compute_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _sanitize_edf_content(content: bytes, filename: str) -> bytes:
+    sanitized, changes = sanitize_edf_header(content)
+    if changes:
+        logger.warning(
+            "EDF 헤더 비ASCII 문자 치환 (%s): %d건 %s",
+            filename, len(changes), changes[:10],
+        )
+    return sanitized
 
 
 def _find_existing_edf(db: Session, user_id: int, file_hash: str):
@@ -143,6 +153,7 @@ async def upload_only_edf_file(
 
     file_content = await file.read()
     file_hash = _compute_sha256(file_content)
+    file_content = _sanitize_edf_content(file_content, file.filename)
 
     validation_result = validate_edf_file(file_content)
     if not validation_result["valid"]:
@@ -261,6 +272,9 @@ async def upload_edf_file(
     edf_content = await edf_file.read()
     annotation_content = await annotation_file.read()
 
+    edf_hash = _compute_sha256(edf_content)
+    edf_content = _sanitize_edf_content(edf_content, edf_file.filename)
+
     # EDF 파일 유효성 검증
     validation_result = validate_edf_file(edf_content)
     if not validation_result["valid"]:
@@ -281,7 +295,6 @@ async def upload_edf_file(
         if value is not None and key not in ("begin_time", "end_time")
     }
 
-    edf_hash = _compute_sha256(edf_content)
     metadata = extract_edf_metadata(edf_content)
     edf_start_time = metadata.get("start_time")
     edf_duration = metadata.get("duration")
