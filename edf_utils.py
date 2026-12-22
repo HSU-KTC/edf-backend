@@ -152,6 +152,22 @@ def _parse_edf_header(file_content: bytes) -> Dict[str, Any]:
     return out
 
 
+def _with_temp_edf(file_content: bytes, func):
+    """pyedflib는 파일 경로가 필요하므로 바이트를 임시 파일로 저장해 func(path)를 실행합니다."""
+    import tempfile
+    import os
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix='.edf') as tmp_file:
+        tmp_file.write(file_content)
+        tmp_path = tmp_file.name
+
+    try:
+        return func(tmp_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
 def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
     """
     EDF 파일에서 메타데이터를 추출합니다.
@@ -162,23 +178,17 @@ def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
     Returns:
         메타데이터 딕셔너리
     """
+    return _with_temp_edf(file_content, extract_edf_metadata_from_path)
+
+
+def extract_edf_metadata_from_path(path: str) -> Dict[str, Any]:
+    """디스크의 EDF 파일 경로에서 메타데이터를 추출합니다."""
     try:
-        # pyedflib는 파일 경로가 필요하므로, 임시 파일로 저장
-        import tempfile
-        import os
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.edf') as tmp_file:
-            tmp_file.write(file_content)
-            tmp_path = tmp_file.name
-
+        f = pyedflib.EdfReader(path)
         try:
-            # EDF 파일 열기
-            f = pyedflib.EdfReader(tmp_path)
-
             start_dt = f.getStartdatetime()
 
-            # 메타데이터 추출
-            metadata = {
+            return {
                 "patient_id": f.getPatientName(),
                 "recording_date": start_dt.date() if start_dt else None,
                 "recording_start_at": start_dt,
@@ -188,14 +198,8 @@ def extract_edf_metadata(file_content: bytes) -> Dict[str, Any]:
                 "signal_labels": json.dumps(f.getSignalLabels()),
                 "parse_warning": None,
             }
-
-            f.close()
-            return metadata
-
         finally:
-            # 임시 파일 삭제
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+            f.close()
 
     except Exception as e:
         warning_message = f"EDF start datetime 파싱 실패: {e}"
@@ -224,10 +228,16 @@ def validate_edf_file(file_content: bytes) -> Dict[str, Any]:
     Returns:
         Dict[str, Any]: 유효 여부, 오류 유형, 상세 메시지
     """
+    return _with_temp_edf(file_content, validate_edf_path)
+
+
+def validate_edf_path(path: str) -> Dict[str, Any]:
+    """디스크의 EDF 파일 경로를 검증합니다. 반환 형식은 validate_edf_file과 같습니다."""
     # 헤더를 간단히 파싱해 세부 상태를 파악합니다 (버전/헤더크기/레코드길이/채널수).
     header_info = {}
     try:
-        header_info = _parse_edf_header(file_content)
+        with open(path, "rb") as fh:
+            header_info = _parse_edf_header(fh.read(256))
     except Exception:
         header_info = {}
 
@@ -254,20 +264,9 @@ def validate_edf_file(file_content: bytes) -> Dict[str, Any]:
     header_suspect = header_parse_error or version_invalid or invalid_duration or header_inconsistent
 
     try:
-        import tempfile
-        import os
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.edf') as tmp_file:
-            tmp_file.write(file_content)
-            tmp_path = tmp_file.name
-
-        try:
-            f = pyedflib.EdfReader(tmp_path)
-            f.close()
-            return {"valid": True, "error_type": None, "message": ""}
-        finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+        f = pyedflib.EdfReader(path)
+        f.close()
+        return {"valid": True, "error_type": None, "message": ""}
 
     except Exception as e:
         error_message = str(e).lower()

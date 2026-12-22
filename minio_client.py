@@ -60,6 +60,30 @@ class MinIOClient:
             logger.error(f"파일 업로드 중 오류: {e}")
             raise
 
+    def upload_fileobj(self, object_name: str, fileobj, length: int, content_type: str = "application/octet-stream") -> bool:
+        """
+        파일 객체를 메모리에 올리지 않고 스트리밍으로 MinIO에 업로드
+
+        Args:
+            object_name: MinIO 객체 이름 (경로 포함)
+            fileobj: 읽기 가능한 바이너리 파일 객체
+            length: 전체 바이트 크기
+            content_type: 파일 MIME 타입
+        """
+        try:
+            self.client.put_object(
+                self.bucket_name,
+                object_name,
+                fileobj,
+                length=length,
+                content_type=content_type
+            )
+            logger.info(f"파일 '{object_name}'을 업로드했습니다.")
+            return True
+        except S3Error as e:
+            logger.error(f"파일 업로드 중 오류: {e}")
+            raise
+
     def download_file(self, object_name: str) -> bytes:
         """
         MinIO에서 파일 다운로드

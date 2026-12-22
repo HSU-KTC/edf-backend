@@ -3,6 +3,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 import uuid
+import os
+import tempfile
 import logging
 import hashlib
 from datetime import datetime, timedelta
@@ -19,13 +21,12 @@ from schemas import (
     AnnotationListResponse,
     AnnotationListItemResponse,
 )
-from edf_utils import extract_edf_metadata, validate_edf_file, sanitize_edf_header
+from edf_utils import extract_edf_metadata_from_path, validate_edf_path, sanitize_edf_header
 from xml_utils import extract_xml_metadata, metadata_to_json
 from minio_client import get_minio_client
 from config import settings
 
-def _compute_sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+_UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024
 
 
 def _sanitize_edf_content(content: bytes, filename: str) -> bytes:
@@ -36,6 +37,72 @@ def _sanitize_edf_content(content: bytes, filename: str) -> bytes:
             filename, len(changes), changes[:10],
         )
     return sanitized
+
+
+class SpooledEdf:
+    """디스크에 저장된 업로드 EDF 파일 (메모리에 올리지 않음)."""
+
+    def __init__(self, path: str, size: int, sha256: str):
+        self.path = path
+        self.size = size
+        self.sha256 = sha256
+
+    def cleanup(self):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+
+async def _spool_edf_upload(upload: UploadFile) -> SpooledEdf:
+    """
+    업로드 파일을 청크 단위로 임시 파일에 저장합니다.
+    SHA-256은 원본 바이트로 계산하고, 헤더가 들어 있는 첫 청크만 치환합니다.
+    """
+    hasher = hashlib.sha256()
+    size = 0
+    fd, path = tempfile.mkstemp(suffix=".edf")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            first_chunk = True
+            while True:
+                chunk = await upload.read(_UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                if first_chunk:
+                    chunk = _sanitize_edf_content(chunk, upload.filename)
+                    first_chunk = False
+                out.write(chunk)
+                size += len(chunk)
+    except BaseException:
+        if os.path.exists(path):
+            os.remove(path)
+        raise
+    return SpooledEdf(path, size, hasher.hexdigest())
+
+
+async def spooled_edf_upload(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith('.edf'):
+        raise HTTPException(status_code=400, detail="EDF 파일만 업로드 가능합니다.")
+    spooled = await _spool_edf_upload(file)
+    try:
+        yield spooled
+    finally:
+        spooled.cleanup()
+
+
+async def spooled_edf_with_annotation_upload(
+    edf_file: UploadFile = File(...),
+    annotation_file: UploadFile = File(...),
+):
+    if not edf_file.filename or not edf_file.filename.lower().endswith('.edf'):
+        raise HTTPException(status_code=400, detail="EDF 파일만 업로드 가능합니다.")
+    if not annotation_file.filename or not annotation_file.filename.lower().endswith('.xml'):
+        raise HTTPException(status_code=400, detail="XML 어노테이션 파일(.xml)만 업로드 가능합니다.")
+    spooled = await _spool_edf_upload(edf_file)
+    try:
+        yield spooled
+    finally:
+        spooled.cleanup()
 
 
 def _find_existing_edf(db: Session, user_id: int, file_hash: str):
@@ -139,6 +206,7 @@ def root():
 @app.post("/upload-edf", response_model=EDFUploadResponse)
 async def upload_only_edf_file(
     file: UploadFile = File(...),
+    spooled: SpooledEdf = Depends(spooled_edf_upload),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -148,21 +216,16 @@ async def upload_only_edf_file(
 
     - **file**: 업로드할 EDF 파일
     """
-    if not file.filename or not file.filename.lower().endswith('.edf'):
-        raise HTTPException(status_code=400, detail="EDF 파일만 업로드 가능합니다.")
+    file_hash = spooled.sha256
 
-    file_content = await file.read()
-    file_hash = _compute_sha256(file_content)
-    file_content = _sanitize_edf_content(file_content, file.filename)
-
-    validation_result = validate_edf_file(file_content)
+    validation_result = validate_edf_path(spooled.path)
     if not validation_result["valid"]:
         raise HTTPException(
             status_code=400,
             detail=f"유효하지 않은 EDF 파일입니다: {validation_result['message']} ({validation_result['error_type']}"
         )
 
-    metadata = extract_edf_metadata(file_content)
+    metadata = extract_edf_metadata_from_path(spooled.path)
     if metadata.get("parse_warning"):
         logger.warning("EDF 메타데이터 파싱 경고 (업로드 계속): %s", metadata["parse_warning"])
 
@@ -180,11 +243,13 @@ async def upload_only_edf_file(
 
     try:
         minio_client = get_minio_client()
-        minio_client.upload_file(
-            object_name=minio_object_name,
-            file_data=file_content,
-            content_type="application/octet-stream"
-        )
+        with open(spooled.path, "rb") as edf_stream:
+            minio_client.upload_fileobj(
+                object_name=minio_object_name,
+                fileobj=edf_stream,
+                length=spooled.size,
+                content_type="application/octet-stream"
+            )
         logger.info(f"MinIO에 EDF 업로드 완료: {minio_object_name}")
     except Exception as e:
         logger.error(f"MinIO 업로드 실패: {e}")
@@ -192,7 +257,7 @@ async def upload_only_edf_file(
 
     try:
         if existing_edf:
-            existing_edf.file_size = len(file_content)
+            existing_edf.file_size = spooled.size
             existing_edf.upload_date = upload_date
             existing_edf.patient_id = metadata.get("patient_id")
             existing_edf.recording_date = metadata.get("recording_date")
@@ -211,7 +276,7 @@ async def upload_only_edf_file(
             db_file = EDFFile(
                 filename=unique_filename,
                 original_filename=file.filename,
-                file_size=len(file_content),
+                file_size=spooled.size,
                 minio_object_name=minio_object_name,
                 upload_date=upload_date,
                 user_id=current_user.id,
@@ -251,6 +316,7 @@ async def upload_only_edf_file(
 async def upload_edf_file(
     edf_file: UploadFile = File(...),
     annotation_file: UploadFile = File(...),
+    spooled: SpooledEdf = Depends(spooled_edf_with_annotation_upload),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -262,21 +328,11 @@ async def upload_edf_file(
     - **edf_file**: 업로드할 EDF 파일
     - **annotation_file**: 업로드할 XML 어노테이션 파일
     """
-    # 파일 확장자 검증
-    if not edf_file.filename or not edf_file.filename.lower().endswith('.edf'):
-        raise HTTPException(status_code=400, detail="EDF 파일만 업로드 가능합니다.")
-    if not annotation_file.filename or not annotation_file.filename.lower().endswith('.xml'):
-        raise HTTPException(status_code=400, detail="XML 어노테이션 파일(.xml)만 업로드 가능합니다.")
-
-    # 파일 읽기
-    edf_content = await edf_file.read()
     annotation_content = await annotation_file.read()
-
-    edf_hash = _compute_sha256(edf_content)
-    edf_content = _sanitize_edf_content(edf_content, edf_file.filename)
+    edf_hash = spooled.sha256
 
     # EDF 파일 유효성 검증
-    validation_result = validate_edf_file(edf_content)
+    validation_result = validate_edf_path(spooled.path)
     if not validation_result["valid"]:
         raise HTTPException(
             status_code=400,
@@ -295,7 +351,7 @@ async def upload_edf_file(
         if value is not None and key not in ("begin_time", "end_time")
     }
 
-    metadata = extract_edf_metadata(edf_content)
+    metadata = extract_edf_metadata_from_path(spooled.path)
     edf_start_time = metadata.get("start_time")
     edf_duration = metadata.get("duration")
     if edf_start_time and isinstance(edf_duration, str):
@@ -350,11 +406,13 @@ async def upload_edf_file(
     # MinIO에 파일 업로드
     try:
         minio_client = get_minio_client()
-        minio_client.upload_file(
-            object_name=edf_object_name,
-            file_data=edf_content,
-            content_type="application/octet-stream"
-        )
+        with open(spooled.path, "rb") as edf_stream:
+            minio_client.upload_fileobj(
+                object_name=edf_object_name,
+                fileobj=edf_stream,
+                length=spooled.size,
+                content_type="application/octet-stream"
+            )
         minio_client.upload_file(
             object_name=annotation_object_name,
             file_data=annotation_content,
@@ -368,7 +426,7 @@ async def upload_edf_file(
     # MariaDB에 메타데이터 저장
     try:
         if existing_edf:
-            existing_edf.file_size = len(edf_content)
+            existing_edf.file_size = spooled.size
             existing_edf.upload_date = upload_date
             existing_edf.patient_id = metadata.get("patient_id")
             existing_edf.recording_date = metadata.get("recording_date")
@@ -386,7 +444,7 @@ async def upload_edf_file(
             db_file = EDFFile(
                 filename=unique_edf_filename,
                 original_filename=edf_file.filename,
-                file_size=len(edf_content),
+                file_size=spooled.size,
                 minio_object_name=edf_object_name,
                 upload_date=upload_date,
                 user_id=current_user.id,

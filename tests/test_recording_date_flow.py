@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from datetime import date, datetime
 from io import BytesIO
 import sys
@@ -28,6 +29,9 @@ class FakeMinioClient:
 
     def upload_file(self, object_name, file_data, content_type="application/octet-stream"):
         self.objects[object_name] = file_data
+
+    def upload_fileobj(self, object_name, fileobj, length, content_type="application/octet-stream"):
+        self.objects[object_name] = fileobj.read()
 
     def delete_file(self, object_name):
         self.objects.pop(object_name, None)
@@ -64,10 +68,10 @@ def test_upload_edf_saves_recording_date(monkeypatch):
     user = _make_user(db)
     fake_minio = FakeMinioClient()
 
-    monkeypatch.setattr(main, "validate_edf_file", lambda _: True)
+    monkeypatch.setattr(main, "validate_edf_path", lambda _: {"valid": True})
     monkeypatch.setattr(
         main,
-        "extract_edf_metadata",
+        "extract_edf_metadata_from_path",
         lambda _: {
             "patient_id": "P001",
             "recording_date": date(2021, 3, 15),
@@ -82,7 +86,13 @@ def test_upload_edf_saves_recording_date(monkeypatch):
     monkeypatch.setattr(main, "get_minio_client", lambda: fake_minio)
 
     upload = UploadFile(filename="sample.edf", file=BytesIO(b"fake-edf-data"))
-    result = asyncio.run(main.upload_only_edf_file(file=upload, current_user=user, db=db))
+    spooled = asyncio.run(main._spool_edf_upload(upload))
+    try:
+        result = asyncio.run(
+            main.upload_only_edf_file(file=upload, spooled=spooled, current_user=user, db=db)
+        )
+    finally:
+        spooled.cleanup()
 
     saved = db.query(EDFFile).filter(EDFFile.id == result.file_id).first()
     assert saved is not None
@@ -95,10 +105,10 @@ def test_upload_edf_parsing_fail_saves_null(monkeypatch, caplog):
     user = _make_user(db, user_id=2)
     fake_minio = FakeMinioClient()
 
-    monkeypatch.setattr(main, "validate_edf_file", lambda _: True)
+    monkeypatch.setattr(main, "validate_edf_path", lambda _: {"valid": True})
     monkeypatch.setattr(
         main,
-        "extract_edf_metadata",
+        "extract_edf_metadata_from_path",
         lambda _: {
             "patient_id": "Unknown",
             "recording_date": None,
@@ -113,13 +123,43 @@ def test_upload_edf_parsing_fail_saves_null(monkeypatch, caplog):
     monkeypatch.setattr(main, "get_minio_client", lambda: fake_minio)
 
     upload = UploadFile(filename="broken.edf", file=BytesIO(b"broken"))
-    result = asyncio.run(main.upload_only_edf_file(file=upload, current_user=user, db=db))
+    spooled = asyncio.run(main._spool_edf_upload(upload))
+    try:
+        result = asyncio.run(
+            main.upload_only_edf_file(file=upload, spooled=spooled, current_user=user, db=db)
+        )
+    finally:
+        spooled.cleanup()
 
     saved = db.query(EDFFile).filter(EDFFile.id == result.file_id).first()
     assert saved is not None
     assert saved.recording_date is None
     assert saved.recording_start_at is None
     assert "파싱 경고" in caplog.text
+
+
+def test_spool_edf_upload_sanitizes_header_and_hashes_original():
+    header = bytearray(b" " * 256 + b" " * (256 * 2))
+    header[0:1] = b"0"
+    header[184:192] = b"768     "
+    header[252:256] = b"2   "
+    dim_start = 256 + 2 * 96
+    header[dim_start:dim_start + 8] = "°".encode("cp949") + b"      "
+    original = bytes(header) + b"\x01\x02data"
+
+    spooled = asyncio.run(
+        main._spool_edf_upload(UploadFile(filename="x.edf", file=BytesIO(original)))
+    )
+    try:
+        saved = Path(spooled.path).read_bytes()
+    finally:
+        spooled.cleanup()
+
+    assert saved[dim_start:dim_start + 8] == b"deg     "
+    assert saved[768:] == original[768:]
+    assert len(saved) == len(original) == spooled.size
+    assert spooled.sha256 == hashlib.sha256(original).hexdigest()
+    assert not Path(spooled.path).exists()
 
 
 def test_files_response_includes_recording_date():
