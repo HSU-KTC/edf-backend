@@ -37,6 +37,7 @@ class Settings:
         "http://127.0.0.1:3000",
         "https://eeg-visualizer-nu.vercel.app",
         "https://eeg-visualizer-j35gv4yk0-daejeon-university.vercel.app",
+        "https://eeg-visualizer-5pj5lah8z-daejeon-university.vercel.app"
     ]
 
     # JWT 설정
